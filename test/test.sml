@@ -329,6 +329,66 @@ struct
       val () = checkMat "pinv A+ A A+ = A+" (pP, M.mul (M.mul (pP, pA), pP))
       (* For a square invertible matrix, pinv = inv. *)
       val () = checkMat "pinv = inv (square)" (M.inv sa, M.pinv sa)
+
+      val () = section "Matrix: properties (sml-check, seed 0wx1)"
+
+      (* Generator: a 2x2 matrix with entries in [-100, 100], kept small so
+         accumulated floating error from a couple of adds/muls stays well
+         within the file's eps. *)
+      val genEntry = Check.realRange (~100.0, 100.0)
+      val gen2x2 : M.t Check.gen =
+        Check.map
+          (fn (a, b, c, d) => M.fromRows [[a, b], [c, d]])
+          (Check.bind genEntry (fn a =>
+           Check.bind genEntry (fn b =>
+           Check.bind genEntry (fn c =>
+           Check.map (fn d => (a, b, c, d)) genEntry))))
+
+      fun fmtR x =
+        let val s = Real.fmt (StringCvt.FIX (SOME 6)) x
+        in if s = "-0.000000" then "0.000000" else s end
+
+      fun showM m =
+        "[" ^ String.concatWith ";"
+                (List.map (fn row => String.concatWith "," (List.map fmtR row))
+                          (M.toRows m))
+        ^ "]"
+
+      (* (A + B) + C = A + (B + C). *)
+      val () =
+        Harness.check "prop: (A + B) + C = A + (B + C)"
+          (case Check.quickCheck
+                  (Check.forAll
+                     (Check.tuple3 (gen2x2, gen2x2, gen2x2))
+                     (fn (a, b, c) =>
+                        "(" ^ showM a ^ "," ^ showM b ^ "," ^ showM c ^ ")")
+                     (fn (a, b, c) =>
+                        matNear (M.add (M.add (a, b), c), M.add (a, M.add (b, c))))) of
+               Check.Passed _ => true
+             | Check.Failed _ => false)
+
+      (* Identity matrix multiplication is a no-op, on either side. *)
+      val () =
+        Harness.check "prop: identity matrix multiplication is a no-op"
+          (case Check.quickCheck
+                  (Check.forAll gen2x2 showM
+                     (fn a =>
+                        let val id2 = M.identity 2
+                        in
+                          matNear (M.mul (id2, a), a)
+                          andalso matNear (M.mul (a, id2), a)
+                        end)) of
+               Check.Passed _ => true
+             | Check.Failed _ => false)
+
+      (* transpose (transpose A) = A. *)
+      val () =
+        Harness.check "prop: transpose (transpose A) = A"
+          (case Check.quickCheck
+                  (Check.forAll gen2x2 showM
+                     (fn a => matNear (M.transpose (M.transpose a), a))) of
+               Check.Passed _ => true
+             | Check.Failed _ => false)
     in
       ()
     end

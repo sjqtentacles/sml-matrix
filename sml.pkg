@@ -1,4 +1,5 @@
 package github.com/sjqtentacles/sml-matrix
 
 require {
+  github.com/sjqtentacles/sml-check
 }
