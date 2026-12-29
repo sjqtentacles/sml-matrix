@@ -330,6 +330,88 @@ struct
       (* For a square invertible matrix, pinv = inv. *)
       val () = checkMat "pinv = inv (square)" (M.inv sa, M.pinv sa)
 
+      val () = section "scale independence and rank deficiency"
+      (* The entries below are far from 1, so compare after dividing by the
+         expected magnitude. *)
+      fun checkScaled name k (expected, actual) =
+        check name (near (expected / k, actual / k))
+      fun raisesSingular th = (ignore (th ()); false) handle M.Singular => true
+      fun solves a b x =
+        (List.length x = List.length b andalso ListPair.all near (M.solve a b, x))
+        handle M.Singular => false
+
+      (* A small but non-zero pivot must still be eliminated. *)
+      val tiny = M.fromRows [[1E~10, 1.0], [1E~10, 2.0]]
+      val () = checkScaled "det with tiny pivot" 1E~10 (1E~10, M.det tiny)
+      val {l = lT, u = uT, p = pT, sign = _} = M.lu tiny
+      val () = checkScaled "tiny pivot: L is normalised" 1E~10
+        (M.sub (tiny, Array.sub (pT, 1), 0), M.sub (M.mul (lT, uT), 1, 0))
+      val () = checkNear "det with zero column" (0.0,
+        M.det (M.fromRows [[0.0, 1.0], [0.0, 2.0]]))
+
+      (* Singularity does not depend on the scale of the matrix. *)
+      val nine = M.fromRows [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [7.0, 8.0, 9.0]]
+      val twelve = M.fromRows
+        [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [7.0, 8.0, 9.0], [10.0, 11.0, 12.0]]
+      val () = checkBool "solve 1x1 small" (true, solves (M.fromRows [[1E~10]]) [1E~10] [1.0])
+      val () = checkBool "solve keeps differently scaled unknowns"
+        (true, solves (M.fromRows [[1E10, 0.0], [0.0, 1E~7]]) [1E10, 1E~7] [1.0, 1.0])
+      val () = List.app
+        (fn (nm, k) =>
+           (checkBool ("solve regular, scale " ^ nm)
+              (true, solves (M.scale k sa) [8.0 * k, ~11.0 * k, ~3.0 * k] [2.0, 3.0, ~1.0]);
+            checkBool ("solve singular, scale " ^ nm)
+              (true, raisesSingular (fn () => M.solve (M.scale k nine) [k, k, k]));
+            checkBool ("inv singular, scale " ^ nm)
+              (true, raisesSingular (fn () => M.inv (M.scale k nine)));
+            checkBool ("lstsq full rank, scale " ^ nm)
+              (true, ListPair.all near
+                       (M.lstsq (M.scale k designA) [k, k, 2.0 * k, 2.0 * k], [0.9, 0.4])
+                     handle M.Singular => false);
+            checkBool ("lstsq rank-deficient, scale " ^ nm)
+              (true, raisesSingular
+                       (fn () => M.lstsq (M.scale k twelve) [k, 2.0 * k, 3.0 * k, 4.0 * k]));
+            checkBool ("cholesky SPD, scale " ^ nm)
+              (true, near (1.0, M.sub (M.cholesky (M.scale k spd), 1, 1) / Math.sqrt k)
+                     handle M.Singular => false);
+            checkBool ("cholesky semidefinite, scale " ^ nm)
+              (true, raisesSingular
+                       (fn () => M.cholesky (M.make (2, 2) k)))))
+        [("1e-12", 1E~12), ("1", 1.0), ("1e6", 1E6), ("1e9", 1E9)]
+
+      (* [[1 1],[0 1]] has singular values phi and 1/phi. *)
+      val phi = (1.0 + Math.sqrt 5.0) / 2.0
+      val shear = M.fromRows [[1.0, 1.0], [0.0, 1.0]]
+      val () = checkScaled "norm2, scale 1e-100" 1E~100
+        (phi * 1E~100, M.norm2 (M.scale 1E~100 shear))
+      val () = checkScaled "norm2, scale 1e80" 1E80
+        (phi * 1E80, M.norm2 (M.scale 1E80 shear))
+      val () = checkNear "cond, scale 1e-100" (phi * phi, M.cond (M.scale 1E~100 shear))
+
+      (* U and V stay orthonormal when singular values are zero. *)
+      fun orthonormalSvd a =
+        let
+          val {u, s, vt} = M.svd a
+          val i = M.identity (Array.length s)
+        in
+          matNear (i, M.mul (M.transpose u, u))
+          andalso matNear (i, M.mul (vt, M.transpose vt))
+          andalso matNear (a, recon a)
+        end
+      val () = checkBool "svd rank 1 square" (true, orthonormalSvd (M.make (2, 2) 1.0))
+      val () = checkBool "svd rank 1 tall" (true, orthonormalSvd (M.make (4, 3) 1.0))
+      val () = checkBool "svd rank 1 wide" (true, orthonormalSvd (M.make (2, 3) 1.0))
+      val () = checkBool "svd zero matrix" (true, orthonormalSvd (M.zeros (3, 2)))
+      val () = checkBool "svd zero column"
+        (true, orthonormalSvd (M.fromRows [[0.0, 3.0], [0.0, 4.0]]))
+
+      (* NaN entries are not dropped by the norms. *)
+      val nan = 0.0 / 0.0
+      val () = checkBool "norm1 NaN first" (true, Real.isNan (M.norm1 (M.fromRows [[nan, 1.0]])))
+      val () = checkBool "norm1 NaN last" (true, Real.isNan (M.norm1 (M.fromRows [[1.0, nan]])))
+      val () = checkBool "normInf NaN first" (true, Real.isNan (M.normInf (M.fromRows [[nan], [1.0]])))
+      val () = checkBool "normInf NaN last" (true, Real.isNan (M.normInf (M.fromRows [[1.0], [nan]])))
+
       val () = section "Matrix: properties (sml-check, seed 0wx1)"
 
       (* Generator: a 2x2 matrix with entries in [-100, 100], kept small so
