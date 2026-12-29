@@ -356,6 +356,25 @@ struct
       val () = checkBool "solve 1x1 small" (true, solves (M.fromRows [[1E~10]]) [1E~10] [1.0])
       val () = checkBool "solve keeps differently scaled unknowns"
         (true, solves (M.fromRows [[1E10, 0.0], [0.0, 1E~7]]) [1E10, 1E~7] [1.0, 1.0])
+      (* Nor does it depend on the scale of single rows. *)
+      val () = checkBool "solve keeps differently scaled equations"
+        (true, solves (M.fromRows [[1E20, 2E20], [3.0, 4.0]]) [5E20, 11.0] [1.0, 2.0])
+      val () = checkBool "inv keeps differently scaled equations"
+        (true, near (1.0, M.sub (M.inv (M.fromRows [[1E20, 2E20], [3.0, 4.0]]), 0, 1))
+               handle M.Singular => false)
+      (* Singular matrices whose last pivot is well above n * epsilon. *)
+      val () = checkBool "solve singular 3x3 with a rounded pivot" (true,
+        raisesSingular (fn () => M.solve (M.fromRows
+          [[3.0, 1.0, 8.0], [21.0, 11.0, ~2.0], [~8.0, ~4.0, ~2.0]]) [1.0, 1.0, 1.0]))
+      val () = checkBool "inv singular 4x4 with a rounded pivot" (true,
+        raisesSingular (fn () => M.inv (M.fromRows
+          [[~13.0, ~13.0, ~10.0, 2.0], [~1.0, ~5.0, ~6.0, ~1.0],
+           [5.0, 7.0, 6.0, 5.0], [~7.0, ~1.0, 2.0, 8.0]])))
+      (* B^T B for the rank-2 B = [[1 2 5][3 1 5][2 7 16][4 5 14]]: column 3 is
+         column 1 plus twice column 2. *)
+      val () = checkBool "cholesky semidefinite 3x3" (true,
+        raisesSingular (fn () => M.cholesky (M.fromRows
+          [[30.0, 39.0, 108.0], [39.0, 79.0, 197.0], [108.0, 197.0, 502.0]])))
       val () = List.app
         (fn (nm, k) =>
            (checkBool ("solve regular, scale " ^ nm)
@@ -404,6 +423,8 @@ struct
       val () = checkBool "svd zero matrix" (true, orthonormalSvd (M.zeros (3, 2)))
       val () = checkBool "svd zero column"
         (true, orthonormalSvd (M.fromRows [[0.0, 3.0], [0.0, 4.0]]))
+      val () = checkBool "svd column too small to rotate"
+        (true, orthonormalSvd (M.fromRows [[1.0, 1E~160], [0.0, 0.0]]))
 
       (* NaN entries are not dropped by the norms. *)
       val nan = 0.0 / 0.0

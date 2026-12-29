@@ -14,9 +14,14 @@ struct
   (* Double-precision machine epsilon, 2^~52. *)
   val macheps = 2.220446049250313E~16
 
-  (* Largest pivot attributable to rounding error alone, in an elimination of
-     dimension n on a column of magnitude `scale`. *)
-  fun pivotTol (n, scale) = Real.fromInt n * macheps * scale
+  (* Size of the rounding error left in a dimension-n reduction of data of
+     magnitude `scale`. *)
+  fun roundoff (n, scale) = Real.fromInt n * macheps * scale
+
+  (* Largest LU or Cholesky pivot attributed to rounding error alone. Earlier
+     small pivots amplify the error, so about 3% of small singular integer
+     matrices leave a pivot above `roundoff` itself; the factor covers them. *)
+  fun pivotTol (n, scale) = 100.0 * roundoff (n, scale)
 
   (* A matrix is its row count, column count, and a row-major data array. *)
   type t = {r : int, c : int, a : real array}
@@ -271,26 +276,32 @@ struct
       sign * prod (0, 1.0)
     end
 
-  (* `factor`, raising Singular if a pivot is zero to within rounding error
-     relative to the largest entry of its column in m. *)
+  (* `factor`, raising Singular if a pivot is zero to within rounding error.
+     Each row is measured relative to its own largest entry, and the pivot
+     relative to the largest such value in its column, so that scaling rows or
+     columns does not make a regular matrix look singular. *)
   fun factorNonsingular (m : t) =
     let
-      val f as {n, a, ...} = factor m
-      fun colMax j =
+      val f as {n, a, perm, ...} = factor m
+      fun largest g =
         let
           fun go (i, best) =
-            if i >= n then best
-            else go (i + 1, Real.max (best, Real.abs (sub (m, i, j))))
+            if i >= n then best else go (i + 1, Real.max (best, g i))
         in
           go (0, 0.0)
         end
+      val rowMax =
+        Array.tabulate (n, fn i => largest (fn j => Real.abs (sub (m, i, j))))
+      fun relative (i, x) = Real.abs x / Array.sub (rowMax, i)
       fun check j =
         if j >= n then f
-        else if Real.abs (Array.sub (a, idx (n, j, j))) <= pivotTol (n, colMax j)
+        else if relative (Array.sub (perm, j), Array.sub (a, idx (n, j, j)))
+                <= pivotTol (n, largest (fn i => relative (i, sub (m, i, j))))
         then raise Singular
         else check (j + 1)
     in
-      check 0
+      if Array.exists (fn x => x <= 0.0) rowMax then raise Singular
+      else check 0
     end
 
   (* Solve using a precomputed factorisation against a single right-hand side. *)
@@ -410,7 +421,7 @@ struct
         else
           let
             val () = initCol j
-            val tol = pivotTol (mm, norm j)
+            val tol = roundoff (mm, norm j)
             (* Two passes of orthogonalisation against columns 0..j-1. *)
             val cols' = List.tabulate (j, fn k => k)
             val () = List.app (fn k => project (j, k)) cols'
@@ -661,8 +672,10 @@ struct
                val sj = Array.sub (sRaw, src)
              in
                (* Zero singular values sort last, so columns 0..j-1 of U are
-                  already in place when one needs completing. *)
-               if sj > 0.0 then
+                  already in place when one needs completing. A column under
+                  1E~140 of the largest is treated alike: the rotation angle
+                  underflows there, so it may still be parallel to another. *)
+               if sj > 1E~140 * Array.sub (s, 0) then
                  List.app
                    (fn i => update (U, i, j, sub (W, i, src) / sj))
                    (List.tabulate (m, fn i => i))

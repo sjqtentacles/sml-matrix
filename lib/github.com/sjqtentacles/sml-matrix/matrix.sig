@@ -19,10 +19,11 @@
    - `solve` and `inv` raise `Singular` when the matrix has no inverse (a zero
      pivot is encountered during elimination, within rounding error).
      Singularity is judged relative to the size of the matrix, so scaling a
-     system up or down does not change the verdict: a pivot counts as zero when
-     it is at most (dimension * machine epsilon) times the largest entry of its
-     column (`solve`, `inv`), its column's norm (`qr`, `lstsq`) or its diagonal
-     entry (`cholesky`).
+     system up or down does not change the verdict. With u = dimension *
+     machine epsilon, a pivot counts as zero when it is at most 100 * u times
+     the largest entry of its column, each row first being divided by its own
+     largest entry (`solve`, `inv`), 100 * u times its diagonal entry
+     (`cholesky`), or u times its column's norm (`qr`, `lstsq`).
    - Real comparisons are the caller's concern; tests use an absolute
      tolerance. `eps` exposes the relative tolerance of the iterative routines
      (`svd`, `eigSym`) and of the rank cut-off (`rank`, `cond`, `pinv`). *)
