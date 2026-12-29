@@ -492,6 +492,14 @@ struct
                      (fn a => matNear (M.transpose (M.transpose a), a))) of
                Check.Passed _ => true
              | Check.Failed _ => false)
+
+      (* Poly/ML 5.9.2 reads 2.220446049250313E~16, once the constant here, as half. *)
+      (* the limit for a 2 x 2 matrix is 200 * 2^-52, about 4.4E~14 *)
+      val () = checkRaises "cholesky: a pivot of 3E~14 is rounding error"
+                 (fn () => M.cholesky (M.fromRows [[1.0, 1.0], [1.0, 1.0 + 3E~14]]))
+      val () = Harness.check "cholesky: a pivot of 6E~14 is not"
+                 ((ignore (M.cholesky (M.fromRows [[1.0, 1.0], [1.0, 1.0 + 6E~14]])); true)
+                  handle M.Singular => false)
     in
       ()
     end

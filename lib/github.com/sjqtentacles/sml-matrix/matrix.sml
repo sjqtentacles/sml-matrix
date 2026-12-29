@@ -12,7 +12,7 @@ struct
   val eps = 1E~9
 
   (* Double-precision machine epsilon, 2^~52. *)
-  val macheps = 2.220446049250313E~16
+  val macheps = 1.0 / 4503599627370496.0
 
   (* Size of the rounding error left in a dimension-n reduction of data of
      magnitude `scale`. *)
