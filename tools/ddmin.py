@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Find where Poly/ML's compiler crashes: first the file, then a minimal set of its lines."""
-import subprocess, sys, os, re, time
+"""Find where Poly/ML's compiler crashes: the file, then the declarations it needs to crash."""
+import subprocess, sys, os, re, time, collections
 PAT = os.environ.get('CRASH_PAT', 'InternalError')
 def expand(mlb):
     out=[]; d=os.path.dirname(mlb); txt=re.sub(r'\(\*.*?\*\)','',open(mlb).read(),flags=re.S)
@@ -20,24 +20,47 @@ files=expand(sys.argv[1]); print('files:',len(files),flush=True)
 bad=None
 for i in range(len(files)):
     o=run(files[:i+1])
-    if PAT in o: bad=i; print('CRASH in',files[i]); print(o[-600:]); break
+    if PAT in o: bad=i; print('CRASH in',files[i]); break
 if bad is None: print('no crash'); sys.exit(0)
-pre=files[:bad]; target=files[bad]; lines=open(target).read().split('\n'); tmp='/tmp/dd_variant.sml'
-n_trials=0
+pre=files[:bad]; target=files[bad]
+lines=[re.sub(r'^(structure \w+) :> \w+ =',r'\1 =',l) for l in open(target).read().split('\n')]
+cnt=collections.Counter(len(m.group(1)) for l in lines for m in [re.match(r'^( +)(fun|val) ',l)] if m)
+big=sorted(k for k,v in cnt.items() if v>=20); ind=big[0] if big else cnt.most_common(1)[0][0]; sp=' '*ind
+start=re.compile('^'+sp+r'(fun|val|local|exception|datatype|type|structure|open|infix|infixr|nonfix) ?')
+# blocks: [first,last] line indexes; `local`/`structure` run to the matching `end` at the same indent
+blocks=[]; i=0; first=None
+for j,l in enumerate(lines):
+    if start.match(l): first=j; break
+i=first
+while i<len(lines):
+    if not start.match(lines[i]): break
+    j=i+1
+    if re.match('^'+sp+r'(local|structure)\b',lines[i]):
+        while j<len(lines) and lines[j].rstrip()!=sp+'end': j+=1
+        j+=1
+    while j<len(lines) and not start.match(lines[j]) and not re.match('^ {0,%d}(in|end)\\b'%(ind-1 if ind else 0),lines[j]) : j+=1
+    blocks.append((i,j)); i=j
+tail=blocks[-1][1]
+print('indent',ind,'blocks',len(blocks),'lines',first,'..',tail,flush=True)
+tmp='/tmp/dd_variant.sml'; trials=0
 def crashes(keep):
-    global n_trials; n_trials+=1
-    open(tmp,'w').write('\n'.join(lines[i] for i in keep)+'\n')
+    global trials; trials+=1
+    body=[]
+    for k,(a,b) in enumerate(blocks):
+        if keep[k]: body+=lines[a:b]
+    open(tmp,'w').write('\n'.join(lines[:first]+body+lines[tail:])+'\n')
     return PAT in run(pre+[tmp])
-keep=list(range(len(lines))); n=2; t0=time.time()
-while len(keep)>=2 and time.time()-t0<float(os.environ.get('DD_BUDGET','1200')):
-    size=max(1,len(keep)//n); chunks=[keep[i:i+size] for i in range(0,len(keep),size)]; reduced=False
-    for c in chunks:
-        comp=[x for x in keep if x not in set(c)]
-        if comp and crashes(comp):
-            keep=comp; n=max(n-1,2); reduced=True; break
-    if not reduced:
-        if n>=len(keep): break
-        n=min(len(keep),n*2)
-    print('kept',len(keep),'lines after',n_trials,'trials',flush=True)
-print('=== MINIMAL (%d lines, %d trials) of %s'%(len(keep),n_trials,target))
-for i in keep: print('%5d: %s'%(i+1,lines[i]))
+keep=[True]*len(blocks)
+print('sanity: unsealed full file crashes =',crashes(keep),flush=True)
+t0=time.time()
+for k in range(len(blocks)-1,-1,-1):
+    if time.time()-t0>float(os.environ.get('DD_BUDGET','1500')): print('budget out at block',k); break
+    keep[k]=False
+    if not crashes(keep): keep[k]=True
+left=[k for k in range(len(blocks)) if keep[k]]
+print('=== %d of %d blocks needed, %d trials, file %s'%(len(left),len(blocks),trials,target))
+for k in left: print('%5d: %s'%(blocks[k][0]+1,lines[blocks[k][0]][:110]))
+print('=== full text of the last needed blocks')
+for k in left[-2:]:
+    a,b=blocks[k]
+    for n in range(a,b): print('%5d| %s'%(n+1,lines[n]))
