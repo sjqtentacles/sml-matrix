@@ -85,10 +85,31 @@ print('=== probes on block at line',a+1)
 for name,pat,rep in probes:
     t=re.sub(pat,rep,txt)
     print('%-28s %s'%(name, 'no-match' if t==txt else variant(t.split('\n'))),flush=True)
-print('=== single-line removals that still CRASH (line is not needed)')
-cur=list(orig); removed=[]
-for i in range(len(orig)-1,0,-1):
-    trial=cur[:i]+cur[i+1:]
-    if variant(trial)=='CRASH': cur=trial; removed.append(i)
-print('removed',len(removed),'of',len(orig),'lines; remaining:')
-for l in cur: print('   |',l)
+# ---- phase 3: candidate workarounds, tried in the reduced file and in the whole file ----
+def variant2(blocklines, everything):
+    body=[]
+    for k,(x,y) in enumerate(blocks):
+        if k==left[-1]: body+=blocklines
+        elif everything or keep[k]: body+=lines[x:y]
+    open(tmp,'w').write('\n'.join(lines[:first]+body+lines[tail:])+'\n')
+    o=run(pre+[tmp])
+    return 'CRASH' if PAT in o else ('ok' if 'rror' not in o and 'Exception' not in o else 'other-error: '+o[-200:].replace('\n',' '))
+def after(t, marker, f):
+    i=t.find(marker)
+    return t if i<0 else t[:i+len(marker)]+f(t[i+len(marker):])
+PQ='val p = p1 / r and q = q1 / r'
+def forcell(t): return '  val forCell = ref for\n'+re.sub(r'\bfor \(','(!forCell) (',t)
+def zzsum(t): return t.replace('val zz = if p >= kZero then p + root else p - root','val zz = p + (if p >= kZero then root else ~ root)')
+def rename(t): return after(t.replace(PQ,'val cs = p1 / r and sn = q1 / r'),'sn = q1 / r',lambda u: re.sub(r'\bp \*','cs *',re.sub(r'\bq \*','sn *',u)))
+def boxed(t): return after(t.replace(PQ,'val pc = ref (p1 / r) and qc = ref (q1 / r)'),'qc = ref (q1 / r)',lambda u: re.sub(r'\bp \*','!pc *',re.sub(r'\bq \*','!qc *',u)))
+def noabs(t): return t.replace('Math.sqrt (Real.abs q)','Math.sqrt q')
+def hcell(t): return t.replace('fun H (i, j) = Array.sub (h, i * n + j)','val hc = ref h\n      fun H (i, j) = Array.sub (!hc, i * n + j)')
+def split2(t): return t.replace('val p1 = x / s and q1 = zz / s','val p1 = x / s\n              val q1 = zz / s').replace(PQ,'val p = p1 / r\n              val q = q1 / r')
+cands=[('unchanged',lambda t:t),('for through a ref',forcell),('zz as a sum',zzsum),('rename p,q',rename),('p,q in refs',boxed),
+       ('sqrt without abs',noabs),('h through a ref',hcell),('no val..and',split2),('for ref + zz',lambda t:forcell(zzsum(t))),
+       ('for ref + boxed',lambda t:forcell(boxed(t))),('boxed + zz',lambda t:boxed(zzsum(t)))]
+print('=== candidate workarounds: reduced file / whole file')
+for name,f in cands:
+    t=f(txt)
+    if t==txt and name!='unchanged': print('%-20s no-match'%name); continue
+    bl=t.split('\n'); print('%-20s %s / %s'%(name,variant2(bl,False),variant2(bl,True)),flush=True)
