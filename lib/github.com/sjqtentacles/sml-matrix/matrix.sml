@@ -4,6 +4,288 @@
    the contract. Storage is a flat `real array` in row-major order plus the
    row/column counts: entry (i, j) lives at flat index i * c + j. *)
 
+(* The Francis QR iteration used by Matrix.schur and Matrix.eigvals. It is a
+   structure of its own, and split into three functions that read their
+   constants from an array, because Poly/ML 5.7.1 on x86-64 fails with
+   "InternalError: asGenReg" when it is compiled inside Matrix. Internal: use
+   Matrix, not this. *)
+structure MatrixFrancis =
+struct
+  exception NoConvergence
+
+  (* Double-precision machine epsilon, 2^~52. *)
+  val macheps = 1.0 / 4503599627370496.0
+
+  fun for (lo, hi, f) = if lo >= hi then () else (f lo; for (lo + 1, hi, f))
+
+  (* Francis implicit double-shift QR on the n x n upper Hessenberg array h,
+     in place, after EISPACK hqr2: on return h is quasi upper-triangular
+     (real Schur form) and, when z is given, the same orthogonal similarity
+     has been applied to z from the right. A negligible subdiagonal entry is
+     set to zero when found. An exceptional shift is taken every tenth
+     iteration on one block (10, 20, 30, ...), alternating between the two
+     kinds: taking them only once lets some matrices stall. More than 30 * n
+     iterations in all raise NoConvergence. The entries must be of moderate
+     size (callers rescale): products of two entries are formed unscaled. *)
+  val francisConsts = Array.fromList [0.0, 2.0, 0.75, ~0.4375, 0.964]
+
+  (* One double QR step on the active block l..en. *)
+  fun francisStep (n, h : real array, z : real array option, exshift : real ref) (l, en, iter) =
+    let
+      val kZero = Array.sub (francisConsts, 0)
+      val kTwo = Array.sub (francisConsts, 1)
+      val k075 = Array.sub (francisConsts, 2)
+      val kNeg04375 = Array.sub (francisConsts, 3)
+      val k0964 = Array.sub (francisConsts, 4)
+      fun H (i, j) = Array.sub (h, i * n + j)
+      fun setH (i, j, x) = Array.update (h, i * n + j, x)
+      fun eachZ f = case z of SOME za => f za | NONE => ()
+    in
+        let
+          val x = ref (H (en, en))
+          val y = ref (H (en - 1, en - 1))
+          val w = ref (H (en, en - 1) * H (en - 1, en))
+          val p = ref kZero and q = ref kZero and r = ref kZero
+          val s = ref kZero and zz = ref kZero
+          val () =
+            if iter mod 20 = 10 then
+              (* Wilkinson's original ad hoc shift *)
+              (exshift := !exshift + !x;
+               for (0, en + 1, fn i => setH (i, i, H (i, i) - !x));
+               s := Real.abs (H (en, en - 1)) + Real.abs (H (en - 1, en - 2));
+               x := k075 * !s; y := !x; w := kNeg04375 * !s * !s)
+            else ()
+          val () =
+            if iter > 0 andalso iter mod 20 = 0 then
+              (* MATLAB's ad hoc shift *)
+              (s := (!y - !x) / kTwo;
+               s := !s * !s + !w;
+               if !s > kZero then
+                 (s := Math.sqrt (!s);
+                  if !y < !x then s := ~ (!s) else ();
+                  s := !x - !w / ((!y - !x) / kTwo + !s);
+                  for (0, en + 1, fn i => setH (i, i, H (i, i) - !s));
+                  exshift := !exshift + !s;
+                  x := k0964; y := k0964; w := k0964)
+               else ())
+            else ()
+          (* Look for two consecutive small subdiagonal entries. *)
+          fun findM m =
+            let
+              val () = zz := H (m, m)
+              val () = r := !x - !zz
+              val () = s := !y - !zz
+              val () = p := (!r * !s - !w) / H (m + 1, m) + H (m, m + 1)
+              val () = q := H (m + 1, m + 1) - !zz - !r - !s
+              val () = r := H (m + 2, m + 1)
+              val () = s := Real.abs (!p) + Real.abs (!q) + Real.abs (!r)
+              val () =
+                if !s > kZero then (p := !p / !s; q := !q / !s; r := !r / !s)
+                else ()
+            in
+              if m = l then m
+              else if Real.abs (H (m, m - 1)) * (Real.abs (!q) + Real.abs (!r))
+                      < macheps * (Real.abs (!p)
+                                   * (Real.abs (H (m - 1, m - 1)) + Real.abs (!zz)
+                                      + Real.abs (H (m + 1, m + 1))))
+              then m
+              else findM (m - 1)
+            end
+          val m = findM (en - 2)
+          val () =
+            for (m + 2, en + 1, fn i =>
+              (setH (i, i - 2, kZero);
+               if i > m + 2 then setH (i, i - 3, kZero) else ()))
+          fun chase k =
+            if k > en - 1 then ()
+            else
+              let
+                val notlast = k <> en - 1
+                val skip =
+                  if k <> m then
+                    (p := H (k, k - 1);
+                     q := H (k + 1, k - 1);
+                     r := (if notlast then H (k + 2, k - 1) else kZero);
+                     x := Real.abs (!p) + Real.abs (!q) + Real.abs (!r);
+                     if Real.== (!x, kZero) then true
+                     else (p := !p / !x; q := !q / !x; r := !r / !x; false))
+                  else false
+              in
+                if skip then chase (k + 1)
+                else
+                  let
+                    val () = s := Math.sqrt (!p * !p + !q * !q + !r * !r)
+                    val () = if !p < kZero then s := ~ (!s) else ()
+                  in
+                    if Real.== (!s, kZero) then chase (k + 1)
+                    else
+                      let
+                        val () =
+                          if k <> m then setH (k, k - 1, ~ (!s) * !x)
+                          else if l <> m then setH (k, k - 1, ~ (H (k, k - 1)))
+                          else ()
+                        val () = p := !p + !s
+                        val () = x := !p / !s
+                        val () = y := !q / !s
+                        val () = zz := !r / !s
+                        val () = q := !q / !p
+                        val () = r := !r / !p
+                        val (x, y, zz, q, r) = (!x, !y, !zz, !q, !r)
+                        (* row modification *)
+                        val () =
+                          for (k, n, fn j =>
+                            let
+                              val t0 = H (k, j) + q * H (k + 1, j)
+                              val t =
+                                if notlast then
+                                  let val t1 = t0 + r * H (k + 2, j)
+                                  in setH (k + 2, j, H (k + 2, j) - t1 * zz); t1 end
+                                else t0
+                            in
+                              setH (k, j, H (k, j) - t * x);
+                              setH (k + 1, j, H (k + 1, j) - t * y)
+                            end)
+                        (* column modification, on h and on z *)
+                        fun columns (a, hi) =
+                          for (0, hi, fn i =>
+                            let
+                              val ik = i * n + k
+                              val t0 = x * Array.sub (a, ik) + y * Array.sub (a, ik + 1)
+                              val t =
+                                if notlast then
+                                  let val t1 = t0 + zz * Array.sub (a, ik + 2)
+                                  in
+                                    Array.update (a, ik + 2,
+                                      Array.sub (a, ik + 2) - t1 * r);
+                                    t1
+                                  end
+                                else t0
+                            in
+                              Array.update (a, ik, Array.sub (a, ik) - t);
+                              Array.update (a, ik + 1, Array.sub (a, ik + 1) - t * q)
+                            end)
+                        val () = columns (h, Int.min (en, k + 3) + 1)
+                        val () = eachZ (fn za => columns (za, n))
+                      in
+                        chase (k + 1)
+                      end
+                  end
+              end
+        in
+          chase m
+        end
+    end
+
+  (* The trailing 2 x 2 block en-1..en has split off. A real pair is
+     rotated to upper-triangular form; a complex pair is left alone. *)
+  fun francisTwoRoots (n, h : real array, z : real array option, exshift : real ref) en =
+    let
+      val kZero = Array.sub (francisConsts, 0)
+      val kTwo = Array.sub (francisConsts, 1)
+      val k075 = Array.sub (francisConsts, 2)
+      val kNeg04375 = Array.sub (francisConsts, 3)
+      val k0964 = Array.sub (francisConsts, 4)
+      fun H (i, j) = Array.sub (h, i * n + j)
+      fun setH (i, j, x) = Array.update (h, i * n + j, x)
+      fun eachZ f = case z of SOME za => f za | NONE => ()
+    in
+        let
+          val w = H (en, en - 1) * H (en - 1, en)
+          val p = (H (en - 1, en - 1) - H (en, en)) / kTwo
+          val q = p * p + w
+          val () = setH (en, en, H (en, en) + !exshift)
+          val () = setH (en - 1, en - 1, H (en - 1, en - 1) + !exshift)
+        in
+          if q >= kZero then
+            let
+              val root = Math.sqrt (Real.abs q)
+              val zz = if p >= kZero then p + root else p - root
+              val x = H (en, en - 1)
+              val s = Real.abs x + Real.abs zz
+              val p1 = x / s and q1 = zz / s
+              val r = Math.sqrt (p1 * p1 + q1 * q1)
+              val p = p1 / r and q = q1 / r
+              fun columns (a, hi) =
+                for (0, hi, fn i =>
+                  let
+                    val i0 = i * n + en - 1
+                    val t = Array.sub (a, i0)
+                  in
+                    Array.update (a, i0, q * t + p * Array.sub (a, i0 + 1));
+                    Array.update (a, i0 + 1, q * Array.sub (a, i0 + 1) - p * t)
+                  end)
+            in
+              for (en - 1, n, fn j =>
+                let val t = H (en - 1, j)
+                in
+                  setH (en - 1, j, q * t + p * H (en, j));
+                  setH (en, j, q * H (en, j) - p * t)
+                end);
+              columns (h, en + 1);
+              eachZ (fn za => columns (za, n));
+              setH (en, en - 1, kZero)
+            end
+          else ()
+        end
+    end
+
+  fun francis (n, h : real array, z : real array option) =
+    let
+      (* Read from an array so that no real constant is compiled into this
+         function: Poly/ML 5.7.1 on x86-64 fails with "InternalError:
+         asGenReg" when they are written in place. Same values, same results. *)
+      val kZero = Array.sub (francisConsts, 0)
+      val kTwo = Array.sub (francisConsts, 1)
+      val k075 = Array.sub (francisConsts, 2)
+      val kNeg04375 = Array.sub (francisConsts, 3)
+      val k0964 = Array.sub (francisConsts, 4)
+      fun H (i, j) = Array.sub (h, i * n + j)
+      fun setH (i, j, x) = Array.update (h, i * n + j, x)
+      fun eachZ f = case z of SOME za => f za | NONE => ()
+      val norm =
+        let fun go (i, j, s) =
+              if i >= n then s
+              else if j >= n then go (i + 1, Int.max (i, 0), s)
+              else go (i, j + 1, s + Real.abs (H (i, j)))
+        in go (0, 0, kZero) end
+      val exshift = ref kZero
+      val total = ref 0
+      val limit = 30 * n
+
+      val qrStep = francisStep (n, h, z, exshift)
+      val twoRoots = francisTwoRoots (n, h, z, exshift)
+
+      fun deflate (en, iter) =
+        if en < 0 then ()
+        else
+          let
+            fun findL l =
+              if l <= 0 then 0
+              else
+                let
+                  val s0 = Real.abs (H (l - 1, l - 1)) + Real.abs (H (l, l))
+                  val s = if Real.== (s0, kZero) then norm else s0
+                in
+                  if Real.abs (H (l, l - 1)) <= macheps * s
+                  then (setH (l, l - 1, kZero); l)
+                  else findL (l - 1)
+                end
+            val l = findL en
+          in
+            if l = en then
+              (setH (en, en, H (en, en) + !exshift); deflate (en - 1, 0))
+            else if l = en - 1 then (twoRoots en; deflate (en - 2, 0))
+            else if !total >= limit then raise NoConvergence
+            else (total := !total + 1; qrStep (l, en, iter); deflate (en, iter + 1))
+          end
+      val () = deflate (n - 1, 0)
+    in
+      (* Entries below the subdiagonal are zero in exact arithmetic; the
+         sweeps leave stale values there. *)
+      for (2, n, fn i => for (0, i - 1, fn j => setH (i, j, kZero)))
+    end
+end
+
 structure Matrix :> MATRIX =
 struct
   exception Dim of string
@@ -1724,7 +2006,7 @@ struct
 
   (* --- eigenvalues of a general (non-symmetric) matrix --- *)
 
-  exception NoConvergence
+  exception NoConvergence = MatrixFrancis.NoConvergence
 
   (* Parlett-Reinsch scaling by powers of two (no permutation): repeatedly
      pick f so that row i and column i of D⁻¹ A D have comparable 1-norms. *)
@@ -1846,275 +2128,7 @@ struct
       {h = {r = n, c = n, a = h} : t, q = {r = n, c = n, a = q} : t}
     end
 
-  (* Francis implicit double-shift QR on the n x n upper Hessenberg array h,
-     in place, after EISPACK hqr2: on return h is quasi upper-triangular
-     (real Schur form) and, when z is given, the same orthogonal similarity
-     has been applied to z from the right. A negligible subdiagonal entry is
-     set to zero when found. An exceptional shift is taken every tenth
-     iteration on one block (10, 20, 30, ...), alternating between the two
-     kinds: taking them only once lets some matrices stall. More than 30 * n
-     iterations in all raise NoConvergence. The entries must be of moderate
-     size (callers rescale): products of two entries are formed unscaled. *)
-  val francisConsts = Array.fromList [0.0, 2.0, 0.75, ~0.4375, 0.964]
-
-  (* francis is split into three functions: Poly/ML 5.7.1 on x86-64 fails with
-     "InternalError: asGenReg" when it is compiled as one. The constants are
-     read from an array for the same reason. Same arithmetic, same results. *)
-  (* One double QR step on the active block l..en. *)
-  fun francisStep (n, h : real array, z : real array option, exshift : real ref) (l, en, iter) =
-    let
-      val kZero = Array.sub (francisConsts, 0)
-      val kTwo = Array.sub (francisConsts, 1)
-      val k075 = Array.sub (francisConsts, 2)
-      val kNeg04375 = Array.sub (francisConsts, 3)
-      val k0964 = Array.sub (francisConsts, 4)
-      fun H (i, j) = Array.sub (h, i * n + j)
-      fun setH (i, j, x) = Array.update (h, i * n + j, x)
-      fun eachZ f = case z of SOME za => f za | NONE => ()
-    in
-        let
-          val x = ref (H (en, en))
-          val y = ref (H (en - 1, en - 1))
-          val w = ref (H (en, en - 1) * H (en - 1, en))
-          val p = ref kZero and q = ref kZero and r = ref kZero
-          val s = ref kZero and zz = ref kZero
-          val () =
-            if iter mod 20 = 10 then
-              (* Wilkinson's original ad hoc shift *)
-              (exshift := !exshift + !x;
-               for (0, en + 1, fn i => setH (i, i, H (i, i) - !x));
-               s := Real.abs (H (en, en - 1)) + Real.abs (H (en - 1, en - 2));
-               x := k075 * !s; y := !x; w := kNeg04375 * !s * !s)
-            else ()
-          val () =
-            if iter > 0 andalso iter mod 20 = 0 then
-              (* MATLAB's ad hoc shift *)
-              (s := (!y - !x) / kTwo;
-               s := !s * !s + !w;
-               if !s > kZero then
-                 (s := Math.sqrt (!s);
-                  if !y < !x then s := ~ (!s) else ();
-                  s := !x - !w / ((!y - !x) / kTwo + !s);
-                  for (0, en + 1, fn i => setH (i, i, H (i, i) - !s));
-                  exshift := !exshift + !s;
-                  x := k0964; y := k0964; w := k0964)
-               else ())
-            else ()
-          (* Look for two consecutive small subdiagonal entries. *)
-          fun findM m =
-            let
-              val () = zz := H (m, m)
-              val () = r := !x - !zz
-              val () = s := !y - !zz
-              val () = p := (!r * !s - !w) / H (m + 1, m) + H (m, m + 1)
-              val () = q := H (m + 1, m + 1) - !zz - !r - !s
-              val () = r := H (m + 2, m + 1)
-              val () = s := Real.abs (!p) + Real.abs (!q) + Real.abs (!r)
-              val () =
-                if !s > kZero then (p := !p / !s; q := !q / !s; r := !r / !s)
-                else ()
-            in
-              if m = l then m
-              else if Real.abs (H (m, m - 1)) * (Real.abs (!q) + Real.abs (!r))
-                      < macheps * (Real.abs (!p)
-                                   * (Real.abs (H (m - 1, m - 1)) + Real.abs (!zz)
-                                      + Real.abs (H (m + 1, m + 1))))
-              then m
-              else findM (m - 1)
-            end
-          val m = findM (en - 2)
-          val () =
-            for (m + 2, en + 1, fn i =>
-              (setH (i, i - 2, kZero);
-               if i > m + 2 then setH (i, i - 3, kZero) else ()))
-          fun chase k =
-            if k > en - 1 then ()
-            else
-              let
-                val notlast = k <> en - 1
-                val skip =
-                  if k <> m then
-                    (p := H (k, k - 1);
-                     q := H (k + 1, k - 1);
-                     r := (if notlast then H (k + 2, k - 1) else kZero);
-                     x := Real.abs (!p) + Real.abs (!q) + Real.abs (!r);
-                     if Real.== (!x, kZero) then true
-                     else (p := !p / !x; q := !q / !x; r := !r / !x; false))
-                  else false
-              in
-                if skip then chase (k + 1)
-                else
-                  let
-                    val () = s := Math.sqrt (!p * !p + !q * !q + !r * !r)
-                    val () = if !p < kZero then s := ~ (!s) else ()
-                  in
-                    if Real.== (!s, kZero) then chase (k + 1)
-                    else
-                      let
-                        val () =
-                          if k <> m then setH (k, k - 1, ~ (!s) * !x)
-                          else if l <> m then setH (k, k - 1, ~ (H (k, k - 1)))
-                          else ()
-                        val () = p := !p + !s
-                        val () = x := !p / !s
-                        val () = y := !q / !s
-                        val () = zz := !r / !s
-                        val () = q := !q / !p
-                        val () = r := !r / !p
-                        val (x, y, zz, q, r) = (!x, !y, !zz, !q, !r)
-                        (* row modification *)
-                        val () =
-                          for (k, n, fn j =>
-                            let
-                              val t0 = H (k, j) + q * H (k + 1, j)
-                              val t =
-                                if notlast then
-                                  let val t1 = t0 + r * H (k + 2, j)
-                                  in setH (k + 2, j, H (k + 2, j) - t1 * zz); t1 end
-                                else t0
-                            in
-                              setH (k, j, H (k, j) - t * x);
-                              setH (k + 1, j, H (k + 1, j) - t * y)
-                            end)
-                        (* column modification, on h and on z *)
-                        fun columns (a, hi) =
-                          for (0, hi, fn i =>
-                            let
-                              val ik = i * n + k
-                              val t0 = x * Array.sub (a, ik) + y * Array.sub (a, ik + 1)
-                              val t =
-                                if notlast then
-                                  let val t1 = t0 + zz * Array.sub (a, ik + 2)
-                                  in
-                                    Array.update (a, ik + 2,
-                                      Array.sub (a, ik + 2) - t1 * r);
-                                    t1
-                                  end
-                                else t0
-                            in
-                              Array.update (a, ik, Array.sub (a, ik) - t);
-                              Array.update (a, ik + 1, Array.sub (a, ik + 1) - t * q)
-                            end)
-                        val () = columns (h, Int.min (en, k + 3) + 1)
-                        val () = eachZ (fn za => columns (za, n))
-                      in
-                        chase (k + 1)
-                      end
-                  end
-              end
-        in
-          chase m
-        end
-    end
-
-  (* The trailing 2 x 2 block en-1..en has split off. A real pair is
-     rotated to upper-triangular form; a complex pair is left alone. *)
-  fun francisTwoRoots (n, h : real array, z : real array option, exshift : real ref) en =
-    let
-      val kZero = Array.sub (francisConsts, 0)
-      val kTwo = Array.sub (francisConsts, 1)
-      val k075 = Array.sub (francisConsts, 2)
-      val kNeg04375 = Array.sub (francisConsts, 3)
-      val k0964 = Array.sub (francisConsts, 4)
-      fun H (i, j) = Array.sub (h, i * n + j)
-      fun setH (i, j, x) = Array.update (h, i * n + j, x)
-      fun eachZ f = case z of SOME za => f za | NONE => ()
-    in
-        let
-          val w = H (en, en - 1) * H (en - 1, en)
-          val p = (H (en - 1, en - 1) - H (en, en)) / kTwo
-          val q = p * p + w
-          val () = setH (en, en, H (en, en) + !exshift)
-          val () = setH (en - 1, en - 1, H (en - 1, en - 1) + !exshift)
-        in
-          if q >= kZero then
-            let
-              val root = Math.sqrt (Real.abs q)
-              val zz = if p >= kZero then p + root else p - root
-              val x = H (en, en - 1)
-              val s = Real.abs x + Real.abs zz
-              val p1 = x / s and q1 = zz / s
-              val r = Math.sqrt (p1 * p1 + q1 * q1)
-              val p = p1 / r and q = q1 / r
-              fun columns (a, hi) =
-                for (0, hi, fn i =>
-                  let
-                    val i0 = i * n + en - 1
-                    val t = Array.sub (a, i0)
-                  in
-                    Array.update (a, i0, q * t + p * Array.sub (a, i0 + 1));
-                    Array.update (a, i0 + 1, q * Array.sub (a, i0 + 1) - p * t)
-                  end)
-            in
-              for (en - 1, n, fn j =>
-                let val t = H (en - 1, j)
-                in
-                  setH (en - 1, j, q * t + p * H (en, j));
-                  setH (en, j, q * H (en, j) - p * t)
-                end);
-              columns (h, en + 1);
-              eachZ (fn za => columns (za, n));
-              setH (en, en - 1, kZero)
-            end
-          else ()
-        end
-    end
-
-  fun francis (n, h : real array, z : real array option) =
-    let
-      (* Read from an array so that no real constant is compiled into this
-         function: Poly/ML 5.7.1 on x86-64 fails with "InternalError:
-         asGenReg" when they are written in place. Same values, same results. *)
-      val kZero = Array.sub (francisConsts, 0)
-      val kTwo = Array.sub (francisConsts, 1)
-      val k075 = Array.sub (francisConsts, 2)
-      val kNeg04375 = Array.sub (francisConsts, 3)
-      val k0964 = Array.sub (francisConsts, 4)
-      fun H (i, j) = Array.sub (h, i * n + j)
-      fun setH (i, j, x) = Array.update (h, i * n + j, x)
-      fun eachZ f = case z of SOME za => f za | NONE => ()
-      val norm =
-        let fun go (i, j, s) =
-              if i >= n then s
-              else if j >= n then go (i + 1, Int.max (i, 0), s)
-              else go (i, j + 1, s + Real.abs (H (i, j)))
-        in go (0, 0, kZero) end
-      val exshift = ref kZero
-      val total = ref 0
-      val limit = 30 * n
-
-      val qrStep = francisStep (n, h, z, exshift)
-      val twoRoots = francisTwoRoots (n, h, z, exshift)
-
-      fun deflate (en, iter) =
-        if en < 0 then ()
-        else
-          let
-            fun findL l =
-              if l <= 0 then 0
-              else
-                let
-                  val s0 = Real.abs (H (l - 1, l - 1)) + Real.abs (H (l, l))
-                  val s = if Real.== (s0, kZero) then norm else s0
-                in
-                  if Real.abs (H (l, l - 1)) <= macheps * s
-                  then (setH (l, l - 1, kZero); l)
-                  else findL (l - 1)
-                end
-            val l = findL en
-          in
-            if l = en then
-              (setH (en, en, H (en, en) + !exshift); deflate (en - 1, 0))
-            else if l = en - 1 then (twoRoots en; deflate (en - 2, 0))
-            else if !total >= limit then raise NoConvergence
-            else (total := !total + 1; qrStep (l, en, iter); deflate (en, iter + 1))
-          end
-      val () = deflate (n - 1, 0)
-    in
-      (* Entries below the subdiagonal are zero in exact arithmetic; the
-         sweeps leave stale values there. *)
-      for (2, n, fn i => for (0, i - 1, fn j => setH (i, j, kZero)))
-    end
+  val francis = MatrixFrancis.francis
 
   fun schur (A : t) =
     let
