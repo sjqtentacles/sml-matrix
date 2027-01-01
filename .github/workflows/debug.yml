@@ -12,4 +12,4 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y polyml libpolyml-dev
           poly -v
-      - run: python3 tools/tryvariants.py test/sources.mlb lib/github.com/sjqtentacles/sml-matrix/matrix.sml "fun francisTwoRoots" tools/variants
+      - run: python3 tools/minimize.py test/sources.mlb lib/github.com/sjqtentacles/sml-matrix/matrix.sml "type t =" "fun idx" "fun solveFactored" "fun solveColumns" "fun for " "val francisConsts" "fun francisTwoRoots"
