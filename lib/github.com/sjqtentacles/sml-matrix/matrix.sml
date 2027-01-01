@@ -1857,11 +1857,12 @@ struct
      size (callers rescale): products of two entries are formed unscaled. *)
   val francisConsts = Array.fromList [0.0, 2.0, 0.75, ~0.4375, 0.964]
 
-  fun francis (n, h : real array, z : real array option) =
+  (* francis is split into three functions: Poly/ML 5.7.1 on x86-64 fails with
+     "InternalError: asGenReg" when it is compiled as one. The constants are
+     read from an array for the same reason. Same arithmetic, same results. *)
+  (* One double QR step on the active block l..en. *)
+  fun francisStep (n, h : real array, z : real array option, exshift : real ref) (l, en, iter) =
     let
-      (* Read from an array so that no real constant is compiled into this
-         function: Poly/ML 5.7.1 on x86-64 fails with "InternalError:
-         asGenReg" when they are written in place. Same values, same results. *)
       val kZero = Array.sub (francisConsts, 0)
       val kTwo = Array.sub (francisConsts, 1)
       val k075 = Array.sub (francisConsts, 2)
@@ -1870,18 +1871,7 @@ struct
       fun H (i, j) = Array.sub (h, i * n + j)
       fun setH (i, j, x) = Array.update (h, i * n + j, x)
       fun eachZ f = case z of SOME za => f za | NONE => ()
-      val norm =
-        let fun go (i, j, s) =
-              if i >= n then s
-              else if j >= n then go (i + 1, Int.max (i, 0), s)
-              else go (i, j + 1, s + Real.abs (H (i, j)))
-        in go (0, 0, kZero) end
-      val exshift = ref kZero
-      val total = ref 0
-      val limit = 30 * n
-
-      (* One double QR step on the active block l..en. *)
-      fun qrStep (l, en, iter) =
+    in
         let
           val x = ref (H (en, en))
           val y = ref (H (en - 1, en - 1))
@@ -2015,10 +2005,21 @@ struct
         in
           chase m
         end
+    end
 
-      (* The trailing 2 x 2 block en-1..en has split off. A real pair is
-         rotated to upper-triangular form; a complex pair is left alone. *)
-      fun twoRoots en =
+  (* The trailing 2 x 2 block en-1..en has split off. A real pair is
+     rotated to upper-triangular form; a complex pair is left alone. *)
+  fun francisTwoRoots (n, h : real array, z : real array option, exshift : real ref) en =
+    let
+      val kZero = Array.sub (francisConsts, 0)
+      val kTwo = Array.sub (francisConsts, 1)
+      val k075 = Array.sub (francisConsts, 2)
+      val kNeg04375 = Array.sub (francisConsts, 3)
+      val k0964 = Array.sub (francisConsts, 4)
+      fun H (i, j) = Array.sub (h, i * n + j)
+      fun setH (i, j, x) = Array.update (h, i * n + j, x)
+      fun eachZ f = case z of SOME za => f za | NONE => ()
+    in
         let
           val w = H (en, en - 1) * H (en - 1, en)
           val p = (H (en - 1, en - 1) - H (en, en)) / kTwo
@@ -2057,6 +2058,33 @@ struct
             end
           else ()
         end
+    end
+
+  fun francis (n, h : real array, z : real array option) =
+    let
+      (* Read from an array so that no real constant is compiled into this
+         function: Poly/ML 5.7.1 on x86-64 fails with "InternalError:
+         asGenReg" when they are written in place. Same values, same results. *)
+      val kZero = Array.sub (francisConsts, 0)
+      val kTwo = Array.sub (francisConsts, 1)
+      val k075 = Array.sub (francisConsts, 2)
+      val kNeg04375 = Array.sub (francisConsts, 3)
+      val k0964 = Array.sub (francisConsts, 4)
+      fun H (i, j) = Array.sub (h, i * n + j)
+      fun setH (i, j, x) = Array.update (h, i * n + j, x)
+      fun eachZ f = case z of SOME za => f za | NONE => ()
+      val norm =
+        let fun go (i, j, s) =
+              if i >= n then s
+              else if j >= n then go (i + 1, Int.max (i, 0), s)
+              else go (i, j + 1, s + Real.abs (H (i, j)))
+        in go (0, 0, kZero) end
+      val exshift = ref kZero
+      val total = ref 0
+      val limit = 30 * n
+
+      val qrStep = francisStep (n, h, z, exshift)
+      val twoRoots = francisTwoRoots (n, h, z, exshift)
 
       fun deflate (en, iter) =
         if en < 0 then ()
