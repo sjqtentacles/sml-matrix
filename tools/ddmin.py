@@ -64,3 +64,31 @@ print('=== full text of the last needed blocks')
 for k in left[-2:]:
     a,b=blocks[k]
     for n in range(a,b): print('%5d| %s'%(n+1,lines[n]))
+
+# ---- phase 2: probe the last needed block ----
+a,b=blocks[left[-1]]
+def variant(blocklines):
+    body=[]
+    for k,(x,y) in enumerate(blocks):
+        if k==left[-1]: body+=blocklines
+        elif keep[k]: body+=lines[x:y]
+    open(tmp,'w').write('\n'.join(lines[:first]+body+lines[tail:])+'\n')
+    o=run(pre+[tmp])
+    return 'CRASH' if PAT in o else ('ok' if 'rror' not in o and 'Exception' not in o else 'other-error')
+orig=lines[a:b]; txt='\n'.join(orig)
+probes=[('macheps->k075',r'\bmacheps\b','k075'),('Real.abs->Math.sqrt',r'Real\.abs','Math.sqrt'),('Math.sqrt->Real.abs',r'Math\.sqrt','Real.abs'),
+ ('Real.== -> <=',r'Real\.== \(([^,()]+), ([^()]+)\)',r'(\1 <= \2)'),('raise NoConvergence->()',r'raise NoConvergence','()'),
+ ('unary ~ -> Real.abs',r'~ \(','Real.abs ('),('Int.min->#1',r'Int\.min','#1'),('Int.max->#1',r'Int\.max','#1'),
+ ('eachZ body off',r'eachZ \(fn za => columns \(za, n\)\)','()'),('exshift reads->kZero',r'!exshift','kZero'),
+ ('notlast->true',r'\bnotlast\b(?! =)','true'),('iter mod->false',r'iter mod 20 = 10','false'),('matlab shift off',r'iter > 0 andalso iter mod 20 = 0','false')]
+print('=== probes on block at line',a+1)
+for name,pat,rep in probes:
+    t=re.sub(pat,rep,txt)
+    print('%-28s %s'%(name, 'no-match' if t==txt else variant(t.split('\n'))),flush=True)
+print('=== single-line removals that still CRASH (line is not needed)')
+cur=list(orig); removed=[]
+for i in range(len(orig)-1,0,-1):
+    trial=cur[:i]+cur[i+1:]
+    if variant(trial)=='CRASH': cur=trial; removed.append(i)
+print('removed',len(removed),'of',len(orig),'lines; remaining:')
+for l in cur: print('   |',l)
