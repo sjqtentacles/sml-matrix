@@ -1855,8 +1855,18 @@ struct
      kinds: taking them only once lets some matrices stall. More than 30 * n
      iterations in all raise NoConvergence. The entries must be of moderate
      size (callers rescale): products of two entries are formed unscaled. *)
+  val francisConsts = Array.fromList [0.0, 2.0, 0.75, ~0.4375, 0.964]
+
   fun francis (n, h : real array, z : real array option) =
     let
+      (* Read from an array so that no real constant is compiled into this
+         function: Poly/ML 5.7.1 on x86-64 fails with "InternalError:
+         asGenReg" when they are written in place. Same values, same results. *)
+      val kZero = Array.sub (francisConsts, 0)
+      val kTwo = Array.sub (francisConsts, 1)
+      val k075 = Array.sub (francisConsts, 2)
+      val kNeg04375 = Array.sub (francisConsts, 3)
+      val k0964 = Array.sub (francisConsts, 4)
       fun H (i, j) = Array.sub (h, i * n + j)
       fun setH (i, j, x) = Array.update (h, i * n + j, x)
       fun eachZ f = case z of SOME za => f za | NONE => ()
@@ -1865,8 +1875,8 @@ struct
               if i >= n then s
               else if j >= n then go (i + 1, Int.max (i, 0), s)
               else go (i, j + 1, s + Real.abs (H (i, j)))
-        in go (0, 0, 0.0) end
-      val exshift = ref 0.0
+        in go (0, 0, kZero) end
+      val exshift = ref kZero
       val total = ref 0
       val limit = 30 * n
 
@@ -1876,28 +1886,28 @@ struct
           val x = ref (H (en, en))
           val y = ref (H (en - 1, en - 1))
           val w = ref (H (en, en - 1) * H (en - 1, en))
-          val p = ref 0.0 and q = ref 0.0 and r = ref 0.0
-          val s = ref 0.0 and zz = ref 0.0
+          val p = ref kZero and q = ref kZero and r = ref kZero
+          val s = ref kZero and zz = ref kZero
           val () =
             if iter mod 20 = 10 then
               (* Wilkinson's original ad hoc shift *)
               (exshift := !exshift + !x;
                for (0, en + 1, fn i => setH (i, i, H (i, i) - !x));
                s := Real.abs (H (en, en - 1)) + Real.abs (H (en - 1, en - 2));
-               x := 0.75 * !s; y := !x; w := ~0.4375 * !s * !s)
+               x := k075 * !s; y := !x; w := kNeg04375 * !s * !s)
             else ()
           val () =
             if iter > 0 andalso iter mod 20 = 0 then
               (* MATLAB's ad hoc shift *)
-              (s := (!y - !x) / 2.0;
+              (s := (!y - !x) / kTwo;
                s := !s * !s + !w;
-               if !s > 0.0 then
+               if !s > kZero then
                  (s := Math.sqrt (!s);
                   if !y < !x then s := ~ (!s) else ();
-                  s := !x - !w / ((!y - !x) / 2.0 + !s);
+                  s := !x - !w / ((!y - !x) / kTwo + !s);
                   for (0, en + 1, fn i => setH (i, i, H (i, i) - !s));
                   exshift := !exshift + !s;
-                  x := 0.964; y := 0.964; w := 0.964)
+                  x := k0964; y := k0964; w := k0964)
                else ())
             else ()
           (* Look for two consecutive small subdiagonal entries. *)
@@ -1911,7 +1921,7 @@ struct
               val () = r := H (m + 2, m + 1)
               val () = s := Real.abs (!p) + Real.abs (!q) + Real.abs (!r)
               val () =
-                if !s > 0.0 then (p := !p / !s; q := !q / !s; r := !r / !s)
+                if !s > kZero then (p := !p / !s; q := !q / !s; r := !r / !s)
                 else ()
             in
               if m = l then m
@@ -1925,8 +1935,8 @@ struct
           val m = findM (en - 2)
           val () =
             for (m + 2, en + 1, fn i =>
-              (setH (i, i - 2, 0.0);
-               if i > m + 2 then setH (i, i - 3, 0.0) else ()))
+              (setH (i, i - 2, kZero);
+               if i > m + 2 then setH (i, i - 3, kZero) else ()))
           fun chase k =
             if k > en - 1 then ()
             else
@@ -1936,9 +1946,9 @@ struct
                   if k <> m then
                     (p := H (k, k - 1);
                      q := H (k + 1, k - 1);
-                     r := (if notlast then H (k + 2, k - 1) else 0.0);
+                     r := (if notlast then H (k + 2, k - 1) else kZero);
                      x := Real.abs (!p) + Real.abs (!q) + Real.abs (!r);
-                     if Real.== (!x, 0.0) then true
+                     if Real.== (!x, kZero) then true
                      else (p := !p / !x; q := !q / !x; r := !r / !x; false))
                   else false
               in
@@ -1946,9 +1956,9 @@ struct
                 else
                   let
                     val () = s := Math.sqrt (!p * !p + !q * !q + !r * !r)
-                    val () = if !p < 0.0 then s := ~ (!s) else ()
+                    val () = if !p < kZero then s := ~ (!s) else ()
                   in
-                    if Real.== (!s, 0.0) then chase (k + 1)
+                    if Real.== (!s, kZero) then chase (k + 1)
                     else
                       let
                         val () =
@@ -2011,15 +2021,15 @@ struct
       fun twoRoots en =
         let
           val w = H (en, en - 1) * H (en - 1, en)
-          val p = (H (en - 1, en - 1) - H (en, en)) / 2.0
+          val p = (H (en - 1, en - 1) - H (en, en)) / kTwo
           val q = p * p + w
           val () = setH (en, en, H (en, en) + !exshift)
           val () = setH (en - 1, en - 1, H (en - 1, en - 1) + !exshift)
         in
-          if q >= 0.0 then
+          if q >= kZero then
             let
               val root = Math.sqrt (Real.abs q)
-              val zz = if p >= 0.0 then p + root else p - root
+              val zz = if p >= kZero then p + root else p - root
               val x = H (en, en - 1)
               val s = Real.abs x + Real.abs zz
               val p1 = x / s and q1 = zz / s
@@ -2043,7 +2053,7 @@ struct
                 end);
               columns (h, en + 1);
               eachZ (fn za => columns (za, n));
-              setH (en, en - 1, 0.0)
+              setH (en, en - 1, kZero)
             end
           else ()
         end
@@ -2057,10 +2067,10 @@ struct
               else
                 let
                   val s0 = Real.abs (H (l - 1, l - 1)) + Real.abs (H (l, l))
-                  val s = if Real.== (s0, 0.0) then norm else s0
+                  val s = if Real.== (s0, kZero) then norm else s0
                 in
                   if Real.abs (H (l, l - 1)) <= macheps * s
-                  then (setH (l, l - 1, 0.0); l)
+                  then (setH (l, l - 1, kZero); l)
                   else findL (l - 1)
                 end
             val l = findL en
@@ -2075,7 +2085,7 @@ struct
     in
       (* Entries below the subdiagonal are zero in exact arithmetic; the
          sweeps leave stale values there. *)
-      for (2, n, fn i => for (0, i - 1, fn j => setH (i, j, 0.0)))
+      for (2, n, fn i => for (0, i - 1, fn j => setH (i, j, kZero)))
     end
 
   fun schur (A : t) =
